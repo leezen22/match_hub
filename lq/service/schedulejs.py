@@ -232,7 +232,7 @@ def prepare_schedule_js_for_update(schejs_url, schejs_path, force=False, now=Non
     if not force:
         if _close_schedule_js_if_locally_finished(schejs_url, schejs_path, now):
             return {"should_parse": False, "work_path": work_path, "reason": "locally_finished", "result": None}
-        if row and int(row.get('state') or 0) == SCHEDULE_CRAWLER_STATE_FINISHED:
+        if row and int(row.get('state') or 0) == SCHEDULE_CRAWLER_STATE_FINISHED and not _is_open_cup_schedule(row, now):
             return {"should_parse": False, "work_path": work_path, "reason": "state_finished", "result": None}
         if row and not _is_schedule_js_due(row, now):
             return {"should_parse": False, "work_path": work_path, "reason": "not_due", "result": None}
@@ -256,11 +256,12 @@ def upScheJS_season_result(schejsUrl, schejsPath, lastUpdate_local=None):
 
     try:
         webresponse = WebUtil.requests_get(
-            schejsUrl,
+            schejsUrl.replace('http://', 'https://', 1),
             headers=_schedule_js_headers(schejsUrl),
             timeout=(10, 20),
             sourceName='collect schedule js',
             trust_env=False,
+            browser_tls=True,
         )
         state = webresponse[0]
         webcontent = webresponse[1]
@@ -272,10 +273,16 @@ def upScheJS_season_result(schejsUrl, schejsPath, lastUpdate_local=None):
             _mark_schedule_js_failed(sche_key, schejsUrl, schejsPath, "request failed or empty content: state={0}".format(state))
             return result
 
+        filename = os.path.basename(schejsUrl.split('?')[0])
+        required_names = ("lastUpdateTime", "arrLeague", "arrTeam")
+        if filename.startswith('l'):
+            required_names += ("playoffsList", "pfData") if '_2.' in filename else ("arrData",)
+        else:
+            required_names += ("arrQualify", "jh")
         parse_result = js2pyUtil.js2c(
             webcontent,
             source=schejsUrl,
-            required_names=("lastUpdateTime", "arrData", "arrLeague", "playoffsList"),
+            required_names=required_names,
         )
         if parse_result[0] != 1:
             fileUtil.logLine(common_config.js2pyweb_e, ["SCHEDULE_JS_PARSE_SKIPPED", schejsUrl])
@@ -498,7 +505,8 @@ def _select_active_schedule_js_rows(league_ids=None, all_leagues=False, limit=No
     if not all_leagues and not league_ids:
         return []
     where = [
-        "state={0}".format(SCHEDULE_CRAWLER_STATE_ACTIVE),
+        "(state={0} OR (state={1} AND fileName LIKE 'c%.js'))".format(
+            SCHEDULE_CRAWLER_STATE_ACTIVE, SCHEDULE_CRAWLER_STATE_FINISHED),
         "schePath IS NOT NULL",
     ]
     if league_ids and not all_leagues:
@@ -511,6 +519,8 @@ def _select_active_schedule_js_rows(league_ids=None, all_leagues=False, limit=No
         )
     )
     rows = _filter_recent_schedule_rows(rows, season_count=season_count)
+    reopened = [row['scheKey'] for row in rows if _is_open_cup_schedule(row, now)]
+    _batch_mark_schedule_states(reopened, SCHEDULE_CRAWLER_STATE_ACTIVE)
     rows = _close_locally_finished_schedule_rows(rows, now)
     selected = [row for row in rows if _is_schedule_js_due(row, now)]
     selected = [_normalize_active_schedule_row(row) for row in selected]
@@ -611,6 +621,8 @@ def _schedule_scope_stats_key(row, scope):
 
 
 def _is_schedule_season_locally_finished(row, now, season_stats=None):
+    if _is_open_cup_schedule(row, now):
+        return False
     if _schedule_work_file_exists(row):
         return False
     stats = None
@@ -709,11 +721,21 @@ def _normalize_active_schedule_row(row):
 def _schedule_url_path_from_row(row):
     season = str(row.get('matchSeason') or '')
     filename = str(row.get('fileName') or '')
-    if (not season or not filename) and row.get('scheKey'):
+    if row.get('scheKey'):
         _league_id, season, filename = str(row['scheKey']).split('#', 2)
     sche_url = lqconfig_qt.scheWebdir + season + '/' + filename
     sche_path = lqconfig_qt.schelocaldir + season + '/' + filename
     return sche_url, sche_path
+
+
+def _is_open_cup_schedule(row, now):
+    """A cup's completed published window is not proof the season is over."""
+    filename = str(row.get('fileName') or '')
+    season = row.get('matchSeason')
+    if row.get('scheKey'):
+        _, season, filename = str(row['scheKey']).split('#', 2)
+    end_year = _season_end_year(season)
+    return filename.startswith('c') and (end_year is None or end_year >= now.year)
 
 
 def _filter_recent_schedule_rows(rows, season_count=3):

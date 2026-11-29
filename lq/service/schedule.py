@@ -154,6 +154,8 @@ def _schedule_file_source_time(file):
 def _resolve_schedule_crawler_state(matchlist, kind_type, match_kind, season_expired=False):
     if season_expired:
         return SCHEDULE_CRAWLER_STATE_FINISHED
+    if kind_type == 'c':
+        return SCHEDULE_CRAWLER_STATE_ACTIVE
     if not matchlist:
         return SCHEDULE_CRAWLER_STATE_ACTIVE
     if any(match.get('matchState') not in (-1, -4) for match in matchlist):

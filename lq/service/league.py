@@ -160,6 +160,10 @@ class LQleague(object):
                                     'state']
                             result = sql_util.select_table_rows('lq_schedule_crawler', keys, condition)
                             is_db_finished = len(result) > 0 and result[0][7] == 2
+                            if is_db_finished and filename.startswith('c'):
+                                from lq.service.schedulejs import _is_open_cup_schedule
+                                is_db_finished = not _is_open_cup_schedule(
+                                    {'scheKey': scheKey}, datetime.now())
                             if not is_db_finished:
                                 pendinglist.append(schejs)
                                 if len(result) == 0:
